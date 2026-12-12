@@ -1,15 +1,15 @@
 # Shiro MVP 规格
 
-状态为待实现。目标见 [intent.md](intent.md)。本版只实现单题、单 Agent、单模型的串行循环。与 [运行时草案](docs/agent-runtime.md) 范围不同时，首版以本文为准。
+当前版本为 MVP。目标见 [intent.md](intent.md)。本版只实现单题、单 Agent、单模型的串行循环。[旧运行时草案](archive/agent-runtime.md) 已归档，不作为实现或验收依据。
 
 ## 1. 第一次运行
 
 选择一道有已知答案的本地 CTF Reverse 练习题。首个输入适配器直接导入已有工具导出的 UTF-8 文本报告，例如 r2、Ghidra 或 GDB 的文本输出。这样第一次运行即可验证长输出的处理方式，无需同时接通三套工具。
 
-约定的命令行接口如下。模型沿用本地配置。
+模型配置及离线示例见 [运行说明](../README.md)。
 
 ```sh
-shiro run ./case --max-turns 6 --max-tokens 12000 --timeout 120
+uv run shiro run ./case --max-turns 6 --max-tokens 12000 --timeout 120
 ```
 
 | 输入 | 用途 |
