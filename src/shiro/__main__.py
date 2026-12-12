@@ -92,6 +92,7 @@ class Run:
         model = Model(flash=self.args.deepseek_flash)
         self.log("start", reports=catalog, result=result, model=model.name,
                  image=self.args.image if worker else None,
+                 reasoning_effort=model.reasoning_effort, output_limit=model.output_limit,
                  max_yuan=self.budget.limit / MICROS if self.budget else None)
 
         while self.turns < self.args.max_turns:
@@ -101,7 +102,7 @@ class Run:
             context = {"goal": goal, "reports": catalog, "remaining": remaining,
                        "notes": self.notes, "result": result}
             estimate = model.estimate(context)
-            limit = min(512, remaining["tokens"] - estimate)
+            limit = min(model.output_limit, remaining["tokens"] - estimate)
             if self.budget and not self.budget.can_request(max(0, limit)):
                 return "budget_exhausted", "yuan"
             if limit <= 0:

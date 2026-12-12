@@ -25,7 +25,9 @@ class FlashBudget:
         else:
             charge = OUTPUT * total
         self.spent += charge
-        return {"usage": {key: usage[key] for key in
-                          ("prompt_tokens", "completion_tokens", "prompt_cache_hit_tokens",
-                           "prompt_cache_miss_tokens") if type(usage.get(key)) is int},
-                "cost_upper_yuan": charge / MICROS}
+        keys = ("prompt_tokens", "completion_tokens", "prompt_cache_hit_tokens", "prompt_cache_miss_tokens")
+        recorded = {key: usage[key] for key in keys if type(usage.get(key)) is int}
+        details = usage.get("completion_tokens_details")
+        if isinstance(details, dict) and type(details.get("reasoning_tokens")) is int:
+            recorded["reasoning_tokens"] = details["reasoning_tokens"]
+        return {"usage": recorded, "cost_upper_yuan": charge / MICROS}

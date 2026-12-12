@@ -26,6 +26,8 @@ class ModelError(ValueError):
 class Model:
     def __init__(self, flash=False):
         self.flash = flash
+        self.reasoning_effort = "high" if flash else None
+        self.output_limit = 8192 if flash else 512
         self.usage = {}
         if flash:
             self.name = "deepseek-flash"
@@ -65,7 +67,8 @@ class Model:
             "model": self.name, "messages": self._messages(context), "max_tokens": max_tokens,
         }
         if self.flash:
-            payload["thinking"] = {"type": "disabled"}
+            payload["thinking"] = {"type": "enabled"}
+            payload["reasoning_effort"] = self.reasoning_effort
             payload["response_format"] = {"type": "json_object"}
         body = json.dumps(payload).encode()
         reply = Queue(maxsize=1)

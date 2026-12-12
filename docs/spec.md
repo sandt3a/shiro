@@ -68,17 +68,17 @@ uv run shiro run ./case --max-turns 6 --max-tokens 12000 --timeout 120
 | --- | ---: | --- |
 | 模型调用 | 6 次 | 用完后不再发起请求 |
 | 墙钟时间 | 120 秒 | 到期取消等待，停止派发，保留已有记录 |
-| 累计 token | 12,000 | 发送前估算完整输入，按余额限制输出，每轮最多生成 512 token |
+| 累计 token | 12,000 | 发送前估算完整输入，按余额限制输出，Flash 每轮最多生成 8,192 token，其他模型为 512 |
 
 累计量采用服务商报告的输入与输出总量，避免重复累加已包含的缓存或推理 token。输入估算后没有输出空间就停。估算可能有误，token 限额属于软上限。请求超时或用量缺失时将未知用量标记为 `unknown`，停止继续请求，不能按零记账。
 
 ### DeepSeek Flash 的人民币预算
 
-`--deepseek-flash` 固定请求 `https://api.deepseek.com/chat/completions`，从当前工作目录的 `.apikey` 读取密钥。普通模式继续使用环境变量，不读取该文件。请求只传入 JSON 对话，不启用服务端搜索或抓取。Flash 使用非思考模式和 JSON 输出。
+`--deepseek-flash` 固定请求 `https://api.deepseek.com/chat/completions`，从当前工作目录的 `.apikey` 读取密钥。普通模式继续使用环境变量，不读取该文件。请求只传入 JSON 对话，不启用服务端搜索或抓取。Flash 通过 [思考模式接口](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/) 显式发送 `thinking.type=enabled` 和 `reasoning_effort=high`，并要求 JSON 输出。思考和最终 JSON 共用单轮输出额度。开始事件记录强度和单轮上限，服务商返回的推理 token 数随用量单独展示，已包含在输出量中。
 
 `--max-yuan` 仅在 Flash 模式生效，单次运行默认为 10 元，允许调低。2026-12-13 按 [官方价格](https://api-docs.deepseek.com/zh-cn/quick_start/pricing/) 的高峰价计上界。每百万输入 token 按 2 元、每百万输出按 8 元，忽略所有折扣。内部以整数微元记账。
 
-- 派发前按整个 1,048,576 token 输入窗口和本轮最大输出量预留。输出上限 512 时需至少剩余 2.101248 元。余额不足将直接返回 `budget_exhausted`，原因为 `yuan`，因此很小的预算可能连首轮都不会触发。
+- 派发前按整个 1,048,576 token 输入窗口和本轮最大输出量预留。输出上限 8,192 时需至少剩余 2.162688 元。余额不足将直接返回 `budget_exhausted`，原因为 `yuan`，因此很小的预算可能连首轮都不会触发。
 - 收到用量后用本轮实际输入输出数按高峰价计算，释放多余预留。只有总量时全部按输出价计。若用量未知，停止派发并标记费用为 `unknown`。
 - 决策事件记录 `usage` 和本轮 `cost_upper_yuan`，最终结果记录累计上界。跨进程和多次运行没有共享余额。价格表变动时需要更新 `flash.py`。
 

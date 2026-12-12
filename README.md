@@ -14,7 +14,15 @@ uv run --offline shiro run cases/flare26-01 --docker --deepseek-flash --max-yuan
 
 `--docker` 使用本机的 `python:3.13-alpine`，可通过 `--image` 指定已加载的镜像 ID。读取器不可用时不会切换到宿主执行。省略 `--docker` 会使用原有的进程内报告读取器。
 
-`--deepseek-flash` 只使用 `.apikey` 和固定的 DeepSeek HTTPS 地址，关闭思考模式以适应每轮最多 512 个输出 token。单次费用上限默认为 10 元，预算按高峰价保守预留，详见 [预算说明](docs/spec.md#4-预算和终态)。`.apikey`、`cases/` 和 `runs/` 均已加入 Git 忽略列表。
+`--deepseek-flash` 只使用 `.apikey` 和固定的 DeepSeek HTTPS 地址，显式启用 high 思考强度与 JSON 输出。思考和答案共用每轮最多 8,192 个输出 token，仍受总预算限制。单次费用上限默认为 10 元，预算按高峰价保守预留，详见 [预算说明](docs/spec.md#4-预算和终态)。`.apikey`、`cases/` 和 `runs/` 均已加入 Git 忽略列表。
+
+## Claude Code Hook
+
+可选的 [PostToolUse Hook](docs/claude-hook.md) 保存 Read 和 Bash 的文本结果。它只在显式加载时生效。可用本机 Claude Code 和本地模拟服务验证下一轮请求的内容，测试不读取密钥。
+
+```sh
+uv run --offline scripts/smoke_claude_hook.py
+```
 
 ## 零费用试跑
 
