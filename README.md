@@ -2,6 +2,15 @@
 
 一个面向离线 CTF Reverse 练习的单 Agent 运行器。输入题面和已导出的文本报告。模型通过检索和按行回读收集证据，宿主控制轮数、时间和 token，并在本地校验一次答案。
 
+## 怎么判断改动是否有效
+
+[开发基线与复核方法](benchmarks/README.md) 固定了关闭 Hook 的直接组，以及独立的 100 次请求成本回放。前者只覆盖第 1 题，后者不计解题成绩。[下一次实验的设计](docs/first-principles.md) 解释如何在正确性、时间和累计 token 之间取舍。
+
+```sh
+uv run --offline --locked scripts/score_baseline.py
+uv run --offline --locked scripts/replay_window.py --after 50
+```
+
 ## FLARE-ON 2026 试跑
 
 [单题准备步骤与实测记录](docs/flare26.md) 使用本地第 1 题的 HTML 文本。宿主只向模型 API 发送题面与选中的文本，工具容器断网且只读。模型不具备搜索互联网、访问 URL 或执行任意命令的动作。

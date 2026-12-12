@@ -1,0 +1,92 @@
+{
+  "name": "flare26-read-v1",
+  "scope": "one development case, two cross-ordered pairs",
+  "case": "flare26-01",
+  "date": "2026-12-13",
+  "timezone": "+08:00",
+  "contract": {
+    "model": "deepseek-flash",
+    "effort": "high",
+    "client": "Claude Code 2.1.346",
+    "tools": [
+      "Read"
+    ],
+    "network": "none",
+    "turn_limit": 12,
+    "timeout_seconds": 180,
+    "main_output_limit": 8192,
+    "note_output_limit": 4096,
+    "pair_budget_cny": 4,
+    "report_sha256": "064aa651500a8cb64bb6a2bb3e306c4ea838a331ccfc8384fa56239d4c7d2c45",
+    "goal_sha256": "4c158872795c5a08f68e0dacd0a7e97ae59f9a9412dfa6ef1a611fa77f308953",
+    "trial_script_sha256": "e9bea5ef35302ee1c892fffa219bb2838ca4566ef6b4a925a059af8f29863b51",
+    "image": "sha256:33ceb71981b602c1a7443a53469e4dba065f7503eab3078a2d7a57a2ab987517",
+    "grading": "strip outer whitespace, compare SHA-256 of UTF-8 final text on host",
+    "provenance": "reconstructed protocol; original results record model, effort, image and aggregate verdicts"
+  },
+  "rates_cny_per_million": {
+    "miss": 1,
+    "hit": 0.02,
+    "output": 4
+  },
+  "pairs": [
+    {
+      "run": "pair-628722ac6553413eb8e536c0b5b7cfb4",
+      "order": [
+        "direct",
+        "note"
+      ],
+      "direct": {
+        "passed": true,
+        "ms": 38658,
+        "reads": 1,
+        "requests": 3,
+        "hit": 6656,
+        "miss": 5968,
+        "output": 11356,
+        "usage_sha256": "1cc4803ec3b2dc7a3aa77998b721ab6209fe9b37546eab8138d649b44d42c6ca",
+        "result_sha256": "3cfa2a5230ef4cc65584b44c4d9ae2405fcf8de922d6047a19b5eae96d0015f7"
+      },
+      "note": {
+        "passed": true,
+        "ms": 14961,
+        "reads": 2,
+        "requests": 4,
+        "hit": 2944,
+        "miss": 11556,
+        "output": 3876,
+        "usage_sha256": "312588b86b06e2e613486fc0c53caa5448f2ee4b23945460b706d7f4842f6601",
+        "result_sha256": "456e5f0d03ec3fdb97dc37e0b802907622f79d0f88c23dba4f13d637ccd64e48"
+      }
+    },
+    {
+      "run": "pair-8f5fbfe2694947549b2e72869f6a36ea",
+      "order": [
+        "note",
+        "direct"
+      ],
+      "note": {
+        "passed": false,
+        "ms": 23018,
+        "reads": 2,
+        "requests": 4,
+        "hit": 7680,
+        "miss": 6677,
+        "output": 6606,
+        "usage_sha256": "8f484ab8eb32f63edd4be74194897aaa0dc272b19578dae960083fc2addecd71",
+        "result_sha256": "913daeff881f4984863eb0690679a4cb433a413fa6be1f7e175115b741b3d701"
+      },
+      "direct": {
+        "passed": true,
+        "ms": 12953,
+        "reads": 1,
+        "requests": 2,
+        "hit": 1024,
+        "miss": 5808,
+        "output": 3733,
+        "usage_sha256": "fa62b044d497dde714149ec431f9c7bc9630605e5d3b39c8ec8940fe96ad54b9",
+        "result_sha256": "fd89e3d7b24abb4496a3896389cff8774a15586371ef49de42416a524186406d"
+      }
+    }
+  ]
+}
