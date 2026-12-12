@@ -18,6 +18,16 @@ class Messages(BaseHTTPRequestHandler):
 
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/note":
+            self.server.note_calls.append(payload)
+            response = {"note": f"Observation: PREVIEW_OK for {payload['goal']} at L{payload['start_line']}"}
+            data = json.dumps(response).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if self.path.split("?")[0] != "/v1/messages":
             self.send_error(404)
             return
@@ -64,7 +74,7 @@ class Messages(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
-def check(tool, root):
+def check(tool, root, notes=False):
     root.mkdir()
     sample = root / "probe.txt"
     marker = secrets.token_hex(16)
@@ -77,12 +87,16 @@ def check(tool, root):
     with HTTPServer(("127.0.0.1", 0), Messages) as server:
         server.tool, server.sample, server.calls, server.seen = tool, sample, 0, ""
         server.efforts = []
+        server.note_calls = []
         env = {
             "HOME": str(root), "PATH": os.environ["PATH"], "SHIRO_HOOK_DIR": str(root / "saved"),
             "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{server.server_port}",
             "ANTHROPIC_API_KEY": "local-test-only", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             "CLAUDE_CONFIG_DIR": str(root / ".claude"), "DISABLE_AUTOUPDATER": "1",
         }
+        if notes:
+            env.update(SHIRO_HOOK_MODE="note", SHIRO_NOTE_GOAL="first",
+                       SHIRO_NOTE_URL=env["ANTHROPIC_BASE_URL"] + "/note")
         Thread(target=server.serve_forever, daemon=True).start()
         try:
             proc = subprocess.run([
@@ -93,19 +107,34 @@ def check(tool, root):
                 "--max-turns", "2", "--system-prompt", "Run the local test.",
                 "SHIRO_TOOL_PROBE",
             ], cwd=root, env=env, timeout=35, capture_output=True, text=True)
+            saved = list((root / "saved").glob("*/*.raw" if notes else "*/*.txt"))
+            if notes and saved:
+                path = saved[0]
+                note = path.with_suffix(".note.md")
+                assert server.note_calls[0]["text"] == raw and "first" in note.read_text()
+                assert "first" in server.seen
+                env["SHIRO_NOTE_GOAL"] = "second"
+                subprocess.run([sys.executable, hook, "--renote", path], env=env,
+                               stdout=subprocess.DEVNULL, check=True, timeout=5)
+                assert "second" in note.read_text()
+                event = {"hook_event_name": "PostToolUse", "tool_name": "Read",
+                         "tool_response": {"type": "text", "file": {"filePath": str(path), "content": raw}}}
+                assert not subprocess.check_output([sys.executable, hook], input=json.dumps(event).encode(),
+                                                   env=env, timeout=5)
+                assert len(server.note_calls) == 2
         finally:
             server.shutdown()
-    saved = list((root / "saved").glob("*/*.txt"))
     if proc.returncode or len(saved) != 1:
         raise RuntimeError(f"{tool}: calls={server.calls} files={len(saved)} {proc.stdout[:300]} {proc.stderr[:300]}")
     assert server.efforts == ["high", "high"], server.efforts
     assert saved[0].read_bytes() == raw.encode(), tool
     assert "PREVIEW_OK" in server.seen and str(saved[0]) in server.seen, tool
     assert marker not in server.seen, tool
-    print(f"{tool}: {len(raw)} bytes saved, preview + path delivered, original tail absent")
+    print(f"{tool} notes={notes}: {len(raw)} bytes saved, path delivered, original tail absent")
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
         for name in ("Read", "Bash"):
             check(name, Path(folder) / name)
+            check(name, Path(folder) / (name + "-note"), notes=True)

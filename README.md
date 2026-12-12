@@ -18,6 +18,9 @@ uv run --offline shiro run cases/flare26-01 --docker --deepseek-flash --max-yuan
 
 ## Claude Code Hook
 
+[Raw + Note 同题对照](docs/note-comparison.md) 在 FLARE-ON 2026 第 1 题上做了两对真实试跑。首次读完后的主模型输入减少约 72%，计入笔记与回读后的总 token 增加约 14%。笔记功能保持可选，使用方法见 [按任务写笔记](docs/claude-hook.md#按任务写笔记)。
+
+
 可选的 [PostToolUse Hook](docs/claude-hook.md) 保存 Read 和 Bash 的文本结果。它只在显式加载时生效。可用本机 Claude Code 和本地模拟服务验证下一轮请求的内容，测试不读取密钥。
 
 ```sh
