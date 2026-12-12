@@ -1,6 +1,7 @@
 import http.client
 import json
 import os
+from pathlib import Path
 from queue import Empty, Queue
 from threading import Thread
 from urllib.parse import urlsplit
@@ -23,7 +24,18 @@ class ModelError(ValueError):
 
 
 class Model:
-    def __init__(self):
+    def __init__(self, flash=False):
+        self.flash = flash
+        self.usage = {}
+        if flash:
+            self.name = "deepseek-flash"
+            self.host, self.port = "api.deepseek.com", 443
+            self.connection = http.client.HTTPSConnection
+            self.path = "/chat/completions"
+            self.key = Path(".apikey").read_text(encoding="ascii").strip()
+            if not self.key or any(c.isspace() for c in self.key):
+                raise ModelError("Expected a single key in .apikey")
+            return
         self.name = os.getenv("SHIRO_MODEL", "").strip()
         self.key = os.getenv("SHIRO_API_KEY", "").strip()
         url = urlsplit(os.getenv("SHIRO_BASE_URL", "").strip())
@@ -49,9 +61,13 @@ class Model:
     def decide(self, context, max_tokens, timeout):
         if timeout <= 0:
             raise TimeoutError
-        body = json.dumps({
+        payload = {
             "model": self.name, "messages": self._messages(context), "max_tokens": max_tokens,
-        }).encode()
+        }
+        if self.flash:
+            payload["thinking"] = {"type": "disabled"}
+            payload["response_format"] = {"type": "json_object"}
+        body = json.dumps(payload).encode()
         reply = Queue(maxsize=1)
 
         # A socket timeout alone cannot bound the duration of a slow response.
@@ -86,6 +102,7 @@ class Model:
         finally:
             conn.close()
         usage = data.get("usage") or {}
+        self.usage = usage
         tokens = usage.get("total_tokens")
         if tokens is None:
             parts = [usage.get(k) for k in ("prompt_tokens", "completion_tokens")]

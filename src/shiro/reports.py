@@ -6,11 +6,12 @@ LIMIT = 2048
 
 
 class Report:
-    def __init__(self, rid: str, path: Path, artifacts: Path):
+    def __init__(self, rid: str, path: Path, artifacts: Path | None = None):
         self.id = rid
         self.data = path.read_bytes()
         self.data.decode("utf-8")
-        (artifacts / f"{rid}.txt").write_bytes(self.data)
+        if artifacts is not None:
+            (artifacts / f"{rid}.txt").write_bytes(self.data)
         self.starts = [0] if self.data else []
         self.starts.extend(m.end() for m in re.finditer(rb"\r\n|\r|\n", self.data)
                            if m.end() < len(self.data))
@@ -90,3 +91,35 @@ class Report:
             cursor = self._position(matches[5][0])
         return {"op": "search", "id": self.id, "segments": segments, "more": more,
                 "truncated": more or any(s["truncated"] for s in segments), "next": cursor}
+
+
+def serve(directory: Path):
+    import json
+    import sys
+
+    reports = {}
+    for line in sys.stdin:
+        try:
+            action = json.loads(line)
+            rid = action["id"]
+            if not re.fullmatch(r"r[1-9][0-9]*", rid):
+                raise ValueError("Unknown report ID")
+            if rid not in reports:
+                reports[rid] = Report(rid, directory / f"{rid}.txt")
+            report = reports[rid]
+            match action["op"]:
+                case "preview":
+                    result = report.preview()
+                case "read":
+                    result = report.read(action["line"], action["count"], action.get("offset", 0))
+                case "search":
+                    result = report.search(action["text"])
+                case _:
+                    raise ValueError("Unknown report operation")
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            result = {"error": str(exc)}
+        print(json.dumps(result), flush=True)
+
+
+if __name__ == "__main__":
+    serve(Path("/reports"))

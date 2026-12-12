@@ -2,6 +2,20 @@
 
 一个面向离线 CTF Reverse 练习的单 Agent 运行器。输入题面和已导出的文本报告。模型通过检索和按行回读收集证据，宿主控制轮数、时间和 token，并在本地校验一次答案。
 
+## FLARE-ON 2026 试跑
+
+[单题准备步骤与实测记录](docs/flare26.md) 使用本地第 1 题的 HTML 文本。宿主只向模型 API 发送题面与选中的文本，工具容器断网且只读。模型不具备搜索互联网、访问 URL 或执行任意命令的动作。
+
+准备好题目目录、本机 Python 镜像和项目根目录下的 `.apikey` 后运行以下命令。
+
+```sh
+uv run --offline shiro run cases/flare26-01 --docker --deepseek-flash --max-yuan 10
+```
+
+`--docker` 使用本机的 `python:3.13-alpine`，可通过 `--image` 指定已加载的镜像 ID。读取器不可用时不会切换到宿主执行。省略 `--docker` 会使用原有的进程内报告读取器。
+
+`--deepseek-flash` 只使用 `.apikey` 和固定的 DeepSeek HTTPS 地址，关闭思考模式以适应每轮最多 512 个输出 token。单次费用上限默认为 10 元，预算按高峰价保守预留，详见 [预算说明](docs/spec.md#4-预算和终态)。`.apikey`、`cases/` 和 `runs/` 均已加入 Git 忽略列表。
+
 ## 零费用试跑
 
 在项目根目录使用 uv 和 Python 3.11+ 执行以下命令。

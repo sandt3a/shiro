@@ -4,11 +4,15 @@ import json
 import math
 import re
 import sys
+from contextlib import ExitStack
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from time import monotonic
 from uuid import uuid4
 
+from .flash import FlashBudget, MICROS
 from .model import Model
+from .offline import OfflineReports
 from .reports import Report
 
 
@@ -53,6 +57,7 @@ class Run:
         self.path = Path("runs") / uuid4().hex
         self.turns = self.known_tokens = 0
         self.unknown = False
+        self.budget = FlashBudget(args.max_yuan) if args.deepseek_flash else None
         self.notes = {}
         self.answer = None
 
@@ -62,7 +67,7 @@ class Run:
         with (self.path / "events.jsonl").open("a", encoding="utf-8") as stream:
             stream.write(compact(entry) + "\n")
 
-    def solve(self) -> tuple[str, str]:
+    def solve(self, stack: ExitStack) -> tuple[str, str]:
         case = self.args.case
         artifacts = self.path / "artifacts"
         artifacts.mkdir()
@@ -76,9 +81,18 @@ class Run:
         reports = {f"r{i}": Report(f"r{i}", path, artifacts)
                    for i, path in enumerate(paths, 1)}
         catalog = [report.info for report in reports.values()]
-        result = reports["r1"].preview()
-        self.log("start", reports=catalog, result=result)
-        model = Model()
+        report_ids = set(reports)
+        worker = None
+        if self.args.docker:
+            reports.clear()
+            worker = stack.enter_context(OfflineReports(artifacts, self.args.image, self.deadline))
+            result = worker.request({"op": "preview", "id": "r1"})
+        else:
+            result = reports["r1"].preview()
+        model = Model(flash=self.args.deepseek_flash)
+        self.log("start", reports=catalog, result=result, model=model.name,
+                 image=self.args.image if worker else None,
+                 max_yuan=self.budget.limit / MICROS if self.budget else None)
 
         while self.turns < self.args.max_turns:
             remaining = {"turns": self.args.max_turns - self.turns,
@@ -88,6 +102,8 @@ class Run:
                        "notes": self.notes, "result": result}
             estimate = model.estimate(context)
             limit = min(512, remaining["tokens"] - estimate)
+            if self.budget and not self.budget.can_request(max(0, limit)):
+                return "budget_exhausted", "yuan"
             if limit <= 0:
                 return "budget_exhausted", "tokens"
             if monotonic() >= self.deadline:
@@ -106,13 +122,14 @@ class Run:
                 return "error", "Model usage missing"
             self.known_tokens += tokens
             self.unknown = False
+            cost = self.budget.charge(model.usage, tokens) if self.budget else {}
             try:
                 notes, action = parse_decision(raw)
             except ValueError:
-                self.log("invalid_decision", tokens=tokens, raw=ascii(raw))
+                self.log("invalid_decision", tokens=tokens, raw=ascii(raw), **cost)
                 raise
             self.notes = notes
-            self.log("decision", tokens=tokens, notes=notes, action=action)
+            self.log("decision", tokens=tokens, notes=notes, action=action, **cost)
 
             op = action["op"]
             if op == "submit":
@@ -121,20 +138,22 @@ class Run:
                 return ("solved", "match") if correct else ("wrong_answer", "mismatch")
             if op == "stop":
                 return "stopped", action["reason"]
-            report = reports.get(action["id"])
-            if not report:
+            if action["id"] not in report_ids:
                 raise ValueError("Unknown report ID")
-            if op == "read":
-                result = report.read(action["line"], action["count"], action.get("offset", 0))
+            if worker:
+                result = worker.request(action)
+            elif op == "read":
+                result = reports[action["id"]].read(action["line"], action["count"], action.get("offset", 0))
             else:
-                result = report.search(action["text"])
+                result = reports[action["id"]].search(action["text"])
             self.log("result", result=result)
         return "budget_exhausted", "turns"
 
     def execute(self) -> int:
-        self.path.mkdir(parents=True)
+        self.path.mkdir(mode=0o700, parents=True)
         try:
-            status, reason = self.solve()
+            with ExitStack() as stack:
+                status, reason = self.solve(stack)
         except KeyboardInterrupt:
             status, reason = "stopped", "interrupted"
         except TimeoutError:
@@ -146,6 +165,8 @@ class Run:
         result = {"status": status, "reason": reason, "answer": self.answer,
                   "notes": self.notes, "turns": self.turns, "tokens": tokens,
                   "known_tokens": self.known_tokens, "elapsed_seconds": elapsed}
+        if self.budget:
+            result["cost_upper_yuan"] = "unknown" if self.unknown else self.budget.spent / MICROS
         (self.path / "result.json").write_text(
             json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         self.log("finish", **result)
@@ -161,7 +182,19 @@ def main() -> int:
     run.add_argument("--max-turns", type=int, default=6)
     run.add_argument("--max-tokens", type=int, default=12000)
     run.add_argument("--timeout", type=float, default=120)
+    run.add_argument("--docker", action="store_true", help="Read reports in a networkless container")
+    run.add_argument("--image", default="python:3.13-alpine", help="Preloaded local Python image")
+    run.add_argument("--deepseek-flash", action="store_true", help="Use api.deepseek.com and .apikey")
+    run.add_argument("--max-yuan", help="Flash spending limit for this run (default 10)")
     args = parser.parse_args()
+    if args.max_yuan is not None and not args.deepseek_flash:
+        parser.error("--max-yuan requires --deepseek-flash")
+    try:
+        args.max_yuan = Decimal(args.max_yuan if args.max_yuan is not None else "10")
+        if not args.max_yuan.is_finite() or not 0 < args.max_yuan <= 10:
+            parser.error("Expected 0 < --max-yuan <= 10")
+    except InvalidOperation:
+        parser.error("Invalid --max-yuan")
     if min(args.max_turns, args.max_tokens, args.timeout) <= 0 or not math.isfinite(args.timeout):
         parser.error("Budgets must be positive and finite")
     try:
