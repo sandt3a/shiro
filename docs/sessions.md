@@ -1,4 +1,4 @@
-# 一次跨会话交接
+# 串行会话管理
 
 Shiro 持有任务、原文快照、交接笔记和预算。每一段都启动一个新的断网 Docker 容器，运行独立的 Claude Code 进程，只开放 Read。容器之间没有共享的对话目录。这个实验通过独立脚本运行，原来的 `shiro run` 和 Hook 维持原行为。
 
@@ -7,8 +7,43 @@ Shiro 持有任务、原文快照、交接笔记和预算。每一段都启动�
 在仓库根目录运行。需要能访问本机 Docker，已缓存 `ubuntu:24.04`，并有 uv 管理的独立 Python 和可直接挂载的 Linux Claude Code。CLI 默认路径为 `/opt/claude-code/bin/claude`，可用 `SHIRO_CLAUDE_BIN` 指定。
 
 ```sh
+uv run --offline --locked scripts/smoke_adaptive.py
 uv run --offline --locked scripts/smoke_sessions.py
 ```
+
+## 自适应交接
+
+`--adaptive` 最多同时运行一个会话。模型每段可以直接提交、停止或交接。Shiro 在每个模型请求发出前检查输入。默认软限制为 96 KiB，硬限制为 128 KiB，最多 4 个会话。这些是可调的试验起点，尚无真实模型上的最优值。
+
+| 事件 | 主机会做什么 | 留给下一段的内容 |
+| --- | --- | --- |
+| 模型主动交接 | 验证笔记和原文引用后结束这段 | 索引和当前的未决事项、下一步 |
+| 输入达到软限制 | 追加提醒，建议提交或交接。模型仍可继续 | 若随后交接，记录为 `soft`，沿用相同校验 |
+| 输入达到硬限制 | 拦下本次请求，结束当前容器。被拦的请求不计入派发次数 | 保留上次工作状态、本次未送达的读取参数和已送达的原文范围 |
+| 新会话第一条请求就达到硬限制 | 停止任务，避免重复启动 | 记录 `budget_exhausted` |
+
+`input_bytes` 统计请求中 `system`、`tools`、`messages` 三个字段紧凑 JSON 的 UTF-8 字节数，包括软提醒。它可以在调用前检查。它不等于模型的 token 窗口，也不含本轮尚未生成的输出。真实调用另记服务商返回的 `inputs`，包含缓存命中。`message_bytes` 仍只量 `messages`，供对照旧实验。如需比较峰值，使用全部已发出请求的同一种计量，单独报告被拦下的 `blocked_bytes`。
+
+### 笔记与证据
+
+模型用 `answer` 交卷、`stop` 主动停止，或用 `handoff` 提交下面这样的工作记录。
+
+```json
+{"action":"handoff","note":{"topic":"Manifest index","observed":"The header points to a row in the second list.","evidence":[[1,1]],"open":"Does the corresponding entry exist?","next":"Check the indexed row."}}
+```
+
+- 原文快照在每段只读挂载为 `/work/report.txt`。笔记最多 2 KiB，引用 1 至 8 个有序、互不重叠的闭区间。只有本段已送给模型且与快照逐行匹配的原文可以作为引用。阅读笔记不能替代阅读原文。
+- Shiro 为每份记录分配 `N001` 一类的编号，校验文件哈希后逐个只读挂载。索引只列编号、交接类型、可选短标题和行号。标题最多 80 个 UTF-8 字节。笔记正文按需从 `/work/notes/N001.json` 等路径读取。模型写下的观察仍需回查。
+- 新会话自动收到任务目标、原文行数、剩余请求和会话数、笔记索引、当前的 `open` 和 `next`。强制交接时还会收到 `retry`，其中最多列出一项被拦下的读取。完整列表在系统记录的 `blocked_reads` 中。硬限制触发时没有额外总结调用，系统只记录可以核实的读取信息。尚未写入笔记的判断可能会丢失。
+- 每次交接都写入 `result.json` 和独立的 `notes/Nxxx.json`。默认自动继续。用 `--pause` 可在下一次交接后退出，再用 `--resume` 继续，也可以同时指定 `--resume --pause` 单步推进。恢复时沿用原任务的模式和预算。已完成的任务不能重复恢复。
+
+### 自适应测试结果
+
+`smoke_adaptive.py` 使用 700 行合成文本，把软硬限制调到 12 和 32 KiB。一次实测共启动 4 个独立会话，派发 9 次模拟请求。第一段主动留下索引位置，第二段在软提醒后交接，第三段请求读取全文，约 67 KB 的输入在发往模拟模型前被拦下。第四段按标题选出第一份旧笔记，回读一行随机位置的原文并通过验答。第二份笔记正文全程没有进入第四段。
+
+测试断言被拦的正文不会记作已读证据，旧笔记的修改会阻止恢复，重复恢复和超出会话上限也会停止。它验证传输、隔离、计量与控制流程。交接决定由脚本给出，不能据此判断真实模型会不会主动选择合适时机，或此策略能否提升解题率。
+
+## 固定两段对照
 
 测试生成两份有序清单，一份副本漏了中间一行，另一份完整。每个案例分别运行单会话对照和双会话交接。模拟模型按脚本从 Read 结果提取行号和内容。两次交接笔记都故意略去第三条原记录，宿主计算出的未引用范围里包含这一行。第一段宿主进程退出后，第二段从磁盘恢复，只回读两份清单所在的局部范围。答案由原文比较得出，宿主只在最后验答一次。
 
@@ -23,19 +58,20 @@ uv run --offline --locked scripts/smoke_sessions.py
 
 测试还检查两个 Claude Code 会话 ID 不同、旧历史的随机标记没有出现、实际回读了引用行，以及篡改快照或笔记、重复恢复、无效行号和耗尽请求额度时拒绝继续。
 
-## 交接规则
+### 固定交接规则
 
-1. 任务输入沿用 `goal.md`、`answer.sha256`，当前版本仅接受一份 `reports/*.txt`。宿主保存原始字节并固定镜像 ID。每段只挂载这份报告、执行器及各自的工作目录。参考答案摘要和密钥留在宿主。
+1. 任务输入沿用 `goal.md`、`answer.sha256`，当前版本仅接受一份 `reports/*.txt`。宿主保存原始字节并固定镜像 ID。固定模式下每段只挂载这份报告、执行器及各自的工作目录。参考答案摘要和密钥留在宿主。
 2. 第一段返回最多 2 KiB 的 JSON，含 `observed`、`evidence`、`open` 和 `next`。引用是 1 至 8 个按原文排序、不重叠的闭区间，从第 1 行开始。宿主核对Read 返回的行号与正文是否逐行匹配原文。格式不符、引用超界或引用未读行时结束。
 3. 宿主按快照总行数计算 `uncited`。未引用可能只是无关材料，引用过也不能证明已正确理解。第二段得到原始目标、这份记录和同一原文的只读入口，无需旧会话。它可以读引用以外的范围。宿主记录实际回读情况，对最终文本去掉首尾空白后做本地 SHA-256 验答。
 4. 只有状态为 `paused` 的任务可以恢复一次。宿主校验任务、报告和交接记录的哈希，沿用已用预算。校验用于发现本地文件变化，请只恢复自己创建的可信任务。中途崩溃的会话不会自动重放。
 
 ## 使用真实模型
 
-**以下命令会计费**。宿主向 DeepSeek 发送题面、选中的原文和笔记。uv 的 `--offline` 仅控制依赖解析。脚本要求显式指定 `--deepseek-flash`，读取项目根目录的 `.apikey`。本次只用模拟接口验证了流程。准备好[本地第 1 题](flare26.md)后，以下命令会自动完成两段。
+**以下命令会计费**。宿主向 DeepSeek 发送题面、选中的原文和笔记。uv 的 `--offline` 仅控制依赖解析。脚本要求显式指定 `--deepseek-flash`，读取项目根目录的 `.apikey`。本次只用模拟接口验证了流程。准备好[本地第 1 题](flare26.md)后，以下命令运行一次自适应任务。省略 `--adaptive` 及其三个配置项会恢复默认的固定两段模式。
 
 ```sh
-uv run --offline --locked scripts/manage_sessions.py cases/flare26-01 --deepseek-flash
+uv run --offline --locked scripts/manage_sessions.py cases/flare26-01 --deepseek-flash \
+  --adaptive --soft-bytes 98304 --hard-bytes 131072 --max-sessions 4
 ```
 
 若要分两次启动，在新任务上使用 `--pause`，恢复时将下面的目录换成第一条命令打印的路径。单会话对照使用 `--direct`。每个新任务各有一份预算。
@@ -45,6 +81,6 @@ uv run --offline --locked scripts/manage_sessions.py cases/flare26-01 --deepseek
 uv run --offline --locked scripts/manage_sessions.py runs/sessions-ID --deepseek-flash --resume
 ```
 
-默认每项任务合计 12 次请求、180 秒运行时间、4 元费用上限。新建时可用 `--max-requests`、`--timeout`、`--max-yuan` 调整，上限分别为 24 次、360 秒和 10 元。单个 Claude Code 进程仍限 12 轮、180 秒，使用 Flash high，每次最多生成 8,192 token。暂停期间不计时。费用沿用[保守预留方式](spec.md#deepseek-flash-的人民币预算)。请求已发出但未确认用量时，`unpriced` 为真，费用上界记为未知。
+默认每项任务合计 12 次请求、180 秒运行时间、4 元费用上限。新建时可用 `--max-requests`、`--timeout`、`--max-yuan` 调整。原有模式的上限为 24 次、360 秒和 10 元。自适应模式允许将请求与时间上限调至会话数乘以 12 次和 180 秒，费用上限仍为整项任务 10 元。单个 Claude Code 进程仍限 12 轮、180 秒，使用 Flash high，每次最多生成 8,192 token。暂停期间不计时。费用沿用[保守预留方式](spec.md#deepseek-flash-的人民币预算)。请求已发出但未确认用量时，`unpriced` 为真，费用上界记为未知。
 
-记录保存在忽略提交的 `runs/sessions-*/`。任务文件 `task.json` 和报告 `report.txt` 可能含私有数据。`handoff.json` 是完整交接记录，`requests.jsonl` 按请求记录阶段、字节数、读取范围和可得的用量。`result.json` 汇总两个阶段的输入、会话 ID 指纹、实际所见行数、未回读引用行数、费用和终态。没有保存原始对话、模型推理或候选答案。
+记录保存在忽略提交的 `runs/sessions-*/`。任务文件 `task.json` 和报告 `report.txt` 可能含私有数据。固定模式使用 `handoff.json`，自适应模式使用 `notes/`。`requests.jsonl` 按请求记录阶段、字节数、读取范围和可得的用量。`result.json` 汇总各段输入、会话 ID 指纹、实际所见行数、费用和终态。没有保存原始对话、模型推理或候选答案。

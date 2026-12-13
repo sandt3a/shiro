@@ -1,7 +1,6 @@
-"""A single durable handoff between isolated, Read-only Claude Code sessions."""
+"""Run isolated, Read-only Claude Code sessions with durable handoffs."""
 
 import argparse
-import hashlib
 import json
 import re
 import socket
@@ -13,9 +12,10 @@ from time import monotonic
 from uuid import uuid4
 
 import compare_notes as cc
+from shiro import session_policy as policy
 from shiro.flash import FlashBudget, MICROS
+from shiro.session_policy import NOTE_BYTES, compact, digest
 
-NOTE_BYTES = 2048
 REVIEW = """Your task for this phase is to locate evidence for a later reader.
 The exact answer required NOW is one compact JSON object, no Markdown, at most 2048 UTF-8 bytes:
 {"observed":"brief facts","evidence":[[start,end]],"open":"unresolved question","next":"what to check"}
@@ -30,25 +30,23 @@ class LimitReached(ValueError):
     pass
 
 
-def compact(value):
-    return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
-
-
 def save(path, value):
     temp = path.with_suffix(".tmp")
     temp.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     temp.replace(path)
 
 
-def digest(data):
-    return hashlib.sha256(data).hexdigest()
-
-
-def handoff(raw, lines):
+def handoff(raw, lines, *, indexed=False):
     if len(raw.encode()) > NOTE_BYTES:
         raise ValueError("Oversized handoff")
     note = json.loads(raw)
-    if not isinstance(note, dict) or set(note) != {"observed", "evidence", "open", "next"}:
+    fields = {"observed", "evidence", "open", "next"}
+    if indexed and isinstance(note, dict) and "topic" in note:
+        topic = note["topic"]
+        if not isinstance(topic, str) or len(topic.encode()) > 80 or len(topic.splitlines()) != 1:
+            raise ValueError("Invalid note topic")
+        fields.add("topic")
+    if not isinstance(note, dict) or set(note) != fields:
         raise ValueError("Invalid handoff fields")
     if not all(isinstance(note[k], str) and note[k].strip() for k in ("observed", "open", "next")):
         raise ValueError("Missing handoff text")
@@ -70,8 +68,9 @@ def handoff(raw, lines):
     return {"note": note, "uncited": gaps}
 
 
-def start(case, *, backend, requests=12, seconds=180, yuan=Decimal("4")):
-    if not (1 <= requests <= 24 and 0 < seconds <= 360 and yuan.is_finite() and 0 < yuan <= 10):
+def start(case, *, backend, requests=12, seconds=180, yuan=Decimal("4"), adaptive=None):
+    count = adaptive["sessions"] if adaptive else 2
+    if not (1 <= requests <= 12 * count and 0 < seconds <= 180 * count and yuan.is_finite() and 0 < yuan <= 10):
         raise ValueError("Invalid task limits")
     paths = sorted((case / "reports").glob("*.txt"))
     if len(paths) != 1:
@@ -86,14 +85,16 @@ def start(case, *, backend, requests=12, seconds=180, yuan=Decimal("4")):
                                      "--format", "{{.Id}}"], timeout=10, text=True).strip()
     root = Path("runs") / ("sessions-" + uuid4().hex)
     root.mkdir(parents=True, mode=0o700)
+    if adaptive:
+        (root / "notes").mkdir(mode=0o700)
     (root / "report.txt").write_bytes(report)
     save(root / "task.json", dict(goal=goal, expected=expected, report_sha256=digest(report),
-                                  lines=len(text.splitlines()), image=image, backend=backend,
+                                  lines=len(text.splitlines()), image=image, backend=backend, policy=adaptive,
                                   max_requests=requests, seconds=seconds, max_micros=int(yuan * MICROS)))
     return root
 
 
-def read_calls(payload, source, seen):
+def read_calls(payload, source, seen, notes=()):
     if payload["model"] != cc.MODEL or payload.get("output_config", {}).get("effort") != "high":
         raise ValueError("Unexpected model or effort")
     if any(t.get("name") != "Read" or "type" in t for t in payload.get("tools", [])):
@@ -106,13 +107,21 @@ def read_calls(payload, source, seen):
         for b in msg["content"]:
             if b["type"] == "tool_use":
                 args = b["input"]
-                if b["name"] != "Read" or args.get("file_path") != "/work/report.txt":
-                    raise ValueError("Only the report may be read")
-                calls[b["id"]] = {k: args.get(k) for k in ("offset", "limit")}
+                path = args.get("file_path")
+                if b["name"] != "Read" or (path != "/work/report.txt" and path not in notes):
+                    raise ValueError("Only the report and indexed notes may be read")
+                read = {k: args.get(k) for k in ("offset", "limit")}
+                if any(v is not None and (type(v) is not int or v < 0) for v in read.values()):
+                    raise ValueError("Invalid read range")
+                if path in notes:
+                    read["note"] = Path(path).stem
+                calls[b["id"]] = read
             if b["type"] == "tool_result":
                 if b.get("is_error") or b["tool_use_id"] not in calls:
                     raise ValueError("Unsuccessful report read")
                 completed.append(calls[b["tool_use_id"]])
+                if "note" in completed[-1]:
+                    continue
                 result = b["content"]
                 if isinstance(result, list):
                     result = "\n".join(x["text"] for x in result if x["type"] == "text")
@@ -132,11 +141,12 @@ def remaining(deadline):
     return left
 
 
-def run_session(root, task, phase, prompt, deadline, exchange):
+def run_session(root, task, phase, prompt, deadline, exchange, notes=None):
     folder = root / phase
     (folder / "files").mkdir()
     name = "shiro-" + uuid4().hex
-    cmd = cc.command("direct", folder, task["image"], name, report=root / "report.txt", goal=prompt)
+    cmd = cc.command("direct", folder, task["image"], name, report=root / "report.txt",
+                     goal=prompt, notes=notes)
     channel, child = socket.socketpair()
     with channel, child, channel.makefile("rb") as stream:
         with subprocess.Popen(cmd, stdin=child, stdout=child) as proc:
@@ -166,7 +176,7 @@ def run_session(root, task, phase, prompt, deadline, exchange):
                         proc.kill()
 
 
-def execute(root, phase, *, stub=None):
+def prepare(root, phase, stub):
     task_bytes = (root / "task.json").read_bytes()
     task = json.loads(task_bytes)
     if task["backend"] != ("stub" if stub else cc.MODEL):
@@ -175,31 +185,92 @@ def execute(root, phase, *, stub=None):
     if digest(report) != task["report_sha256"]:
         raise ValueError("Report changed")
     source = report.decode("utf-8").splitlines()
-    seen = set()
+    previous_refs = []
     state = dict(task_sha256=digest(task_bytes), sessions=[], requests=0, seconds=0.0,
                  tokens=0 if not stub else None, micros=0, status="running")
-    prompt = task["goal"]
-    if phase == "finish":
+    adaptive = task.get("policy")
+    notes = {}
+    resume = phase in ("finish", "continue")
+    if bool(adaptive) != (phase in ("adaptive", "continue")):
+        raise ValueError("Cannot change task policy")
+    if resume:
         state = json.loads((root / "result.json").read_bytes())
+        if state["status"] != "paused" or state["task_sha256"] != digest(task_bytes):
+            raise ValueError("Checkpoint is not resumable")
+    elif (root / "result.json").exists():
+        raise ValueError("Session already started")
+    prompt = task["goal"]
+    if adaptive:
+        if not resume:
+            state["notes"] = []
+        if len(state["notes"]) != len(state["sessions"]):
+            raise ValueError("Missing session checkpoint")
+        notes = policy.note_files(root, state)
+        phase = f"session-{len(state['sessions']) + 1:03d}"
+        prompt = policy.prompt(task, state)
+    elif phase == "finish":
         saved = (root / "handoff.json").read_bytes()
-        if (state["status"] != "paused" or state["task_sha256"] != digest(task_bytes)
-                or state["handoff_sha256"] != digest(saved)):
+        if state["handoff_sha256"] != digest(saved):
             raise ValueError("Checkpoint is not resumable")
         record = json.loads(saved)
+        previous_refs = record["note"]["evidence"]
         prompt = FINISH + "\n" + compact(dict(goal=task["goal"], **record))
     elif phase == "review":
         prompt = REVIEW + "\nOriginal goal for the next reader: " + prompt
     elif phase != "direct":
         raise ValueError("Invalid session phase")
-    if phase != "finish" and (root / "result.json").exists():
-        raise ValueError("Session already started")
+    return task, state, phase, prompt, notes, source, previous_refs
+
+
+def complete(root, task, state, result, seen, previous_refs):
+    adaptive = task.get("policy")
+    session = state["sessions"][-1]
+    phase = session["phase"]
+    session["observed_lines"] = len(seen)
+    action = "handoff" if phase == "review" or result is None else "answer"
+    if adaptive and result is not None:
+        action, result = policy.decision(result)
+    if action == "stop":
+        state.update(status="stopped", reason=result)
+    elif not seen and result is not None:
+        raise ValueError("No exact report lines seen in this session")
+    elif action == "handoff":
+        record = None
+        if result is not None:
+            record = handoff(result, task["lines"], indexed=bool(adaptive))
+            if any(i not in seen for lo, hi in record["note"]["evidence"] for i in range(lo, hi + 1)):
+                raise ValueError("Note cites unseen evidence")
+        if adaptive:
+            entry, note = policy.checkpoint(state, session, seen, record)
+            path = root / "notes" / (entry["id"] + ".json")
+            save(path, note)
+            state["notes"].append(dict(entry, sha256=digest(path.read_bytes())))
+            if len(state["sessions"]) >= adaptive["sessions"]:
+                raise LimitReached("Session limit reached")
+            if state["requests"] >= task["max_requests"]:
+                raise LimitReached("Shared request limit reached")
+        else:
+            save(root / "handoff.json", record)
+            state["handoff_sha256"] = digest((root / "handoff.json").read_bytes())
+        state["status"] = "paused"
+    else:
+        if previous_refs:
+            session["unread_cited_lines"] = sum(
+                i not in seen for lo, hi in previous_refs for i in range(lo, hi + 1))
+        state["status"] = "solved" if digest(result.encode()) == task["expected"] else "wrong_answer"
+
+
+def execute(root, phase, *, stub=None):
+    task, state, phase, prompt, notes, source, previous_refs = prepare(root, phase, stub)
+    adaptive = task.get("policy")
+    seen = set()
     budget = FlashBudget(Decimal(task["max_micros"]) / MICROS)
     budget.spent = state["micros"]
     key = None if stub else Path(".apikey").read_text(encoding="ascii").strip()
     (root / phase).mkdir(mode=0o700)
     started = monotonic()
     deadline = started + task["seconds"] - state["seconds"]
-    session = dict(phase=phase, message_bytes=[], inputs=[], reads=[])
+    session = dict(phase=phase, message_bytes=[], input_bytes=[], inputs=[], reads=[])
     state["sessions"].append(session)
 
     def exchange(msg):
@@ -217,14 +288,19 @@ def execute(root, phase, *, stub=None):
                     raise ValueError("Session ID reused")
                 if session.setdefault("id", fingerprint) != fingerprint:
                     raise ValueError("Session ID changed during a phase")
-        calls = read_calls(payload, source, seen)
+        delivered = set()
+        calls = read_calls(payload, source, delivered, notes)
+        input_bytes = (policy.admit(payload, adaptive, session, calls)
+                       if adaptive else policy.input_size(payload))
         if not stub and not budget.can_request(min(cc.OUTPUT, payload["max_tokens"])):
             raise LimitReached("Shared spending limit reached")
         state["requests"] += 1
+        session["input_bytes"].append(input_bytes)
         size = len(compact(payload["messages"]).encode())
         session["message_bytes"].append(size)
         session["reads"] = calls
-        row = dict(phase=phase, index=state["requests"], message_bytes=size, reads=calls)
+        row = dict(phase=phase, index=state["requests"], message_bytes=size,
+                   input_bytes=input_bytes, reads=calls)
         if stub:
             reply = stub(payload)
         else:
@@ -236,6 +312,7 @@ def execute(root, phase, *, stub=None):
             state["tokens"] += inp + usage["usage"]["completion_tokens"]
             state["micros"] = budget.spent
             state["unpriced"] = False
+        seen.update(delivered)
         with (root / "requests.jsonl").open("a", encoding="utf-8") as log:
             log.write(compact(row) + "\n")
         return reply
@@ -244,22 +321,13 @@ def execute(root, phase, *, stub=None):
         if state["requests"] >= task["max_requests"]:
             raise LimitReached("Shared request limit reached")
         remaining(deadline)
-        result = run_session(root, task, phase, prompt, deadline, exchange)
-        session["observed_lines"] = len(seen)
-        if not seen:
-            raise ValueError("No exact report lines seen in this session")
-        if phase == "review":
-            record = handoff(result, task["lines"])
-            if any(i not in seen for lo, hi in record["note"]["evidence"] for i in range(lo, hi + 1)):
-                raise ValueError("Note cites unseen evidence")
-            save(root / "handoff.json", record)
-            state["handoff_sha256"] = digest((root / "handoff.json").read_bytes())
-            state["status"] = "paused"
-        else:
-            if phase == "finish":
-                session["unread_cited_lines"] = sum(i not in seen for lo, hi in record["note"]["evidence"]
-                                                   for i in range(lo, hi + 1))
-            state["status"] = "solved" if digest(result.encode()) == task["expected"] else "wrong_answer"
+        try:
+            result = run_session(root, task, phase, prompt, deadline, exchange, notes)
+        except policy.ForcedHandoff:
+            if not session["message_bytes"]:
+                raise LimitReached("Initial input cannot fit the hard limit")
+            result = None
+        complete(root, task, state, result, seen, previous_refs)
     except (LimitReached, TimeoutError, subprocess.TimeoutExpired) as exc:
         state["status"] = "budget_exhausted"
         state["reason"] = "timeout" if not isinstance(exc, LimitReached) else str(exc)
@@ -275,33 +343,59 @@ def execute(root, phase, *, stub=None):
     return state
 
 
+def run_adaptive(root, *, resume=False, pause=False, stub=None):
+    phase = "continue" if resume else "adaptive"
+    while True:
+        state = execute(root, phase, stub=stub)
+        if pause or state["status"] != "paused":
+            return state
+        phase = "continue"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case", type=Path, help="Case directory, or paused run with --resume")
     parser.add_argument("--deepseek-flash", action="store_true", required=True, help="Use billed DeepSeek requests")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--resume", action="store_true")
-    modes.add_argument("--pause", action="store_true", help="Stop after writing the handoff")
+    modes.add_argument("--adaptive", action="store_true", help="Allow voluntary and context-driven handoffs")
     modes.add_argument("--direct", action="store_true", help="One session without a handoff")
+    parser.add_argument("--pause", action="store_true", help="Stop at the next handoff")
+    parser.add_argument("--soft-bytes", type=int, help="Suggest a handoff at this input size (default 98304)")
+    parser.add_argument("--hard-bytes", type=int, help="Block inputs at this size (default 131072)")
+    parser.add_argument("--max-sessions", type=int, help="Maximum adaptive sessions (default 4)")
     parser.add_argument("--max-requests", type=int)
     parser.add_argument("--timeout", type=int)
     parser.add_argument("--max-yuan", default=None)
     args = parser.parse_args()
     if args.resume and any(x is not None for x in (args.max_requests, args.timeout, args.max_yuan)):
         parser.error("A resumed task keeps its original limits")
+    options = {"soft": args.soft_bytes, "hard": args.hard_bytes, "sessions": args.max_sessions}
+    options = {k: v for k, v in options.items() if v is not None}
+    if options and not args.adaptive:
+        parser.error("Session limits require --adaptive when starting a task")
+    if args.pause and args.direct:
+        parser.error("Cannot pause a direct session")
     try:
         if args.resume:
             root = args.case
+            adaptive = json.loads((root / "task.json").read_bytes()).get("policy")
+            if args.pause and not adaptive:
+                parser.error("No further handoff in a fixed two-session run")
         else:
-            root = start(args.case, backend=cc.MODEL,
+            adaptive = policy.limits(**options) if args.adaptive else None
+            root = start(args.case, backend=cc.MODEL, adaptive=adaptive,
                          requests=12 if args.max_requests is None else args.max_requests,
                          seconds=180 if args.timeout is None else args.timeout,
                          yuan=Decimal("4") if args.max_yuan is None else Decimal(args.max_yuan))
         print(root, flush=True)
-        phase = "finish" if args.resume else "direct" if args.direct else "review"
-        state = execute(root, phase)
-        if state["status"] == "paused" and not args.pause:
-            state = execute(root, "finish")
+        if adaptive:
+            state = run_adaptive(root, resume=args.resume, pause=args.pause)
+        else:
+            phase = "finish" if args.resume else "direct" if args.direct else "review"
+            state = execute(root, phase)
+            if state["status"] == "paused" and not args.pause:
+                state = execute(root, "finish")
         print(compact(state))
         return 0 if state["status"] in ("solved", "paused") else 1
     except LimitReached as exc:

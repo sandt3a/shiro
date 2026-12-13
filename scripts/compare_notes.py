@@ -95,7 +95,7 @@ def request(msg, budget, key, deadline):
     return row, {"type": kind, "body": base64.b64encode(body).decode(), "status": 200}
 
 
-def command(mode, folder, image, name, *, report=REPORT, goal=None):
+def command(mode, folder, image, name, *, report=REPORT, goal=None, notes=None):
     python = Path(sys.base_prefix).resolve()
     if python in (Path("/"), Path("/usr"), Path("/usr/local")):
         raise ValueError("Use a standalone uv-managed Python installation")
@@ -103,6 +103,8 @@ def command(mode, folder, image, name, *, report=REPORT, goal=None):
               (Path(os.getenv("SHIRO_CLAUDE_BIN", "/opt/claude-code/bin/claude")), "/opt/claude"),
               (Path("scripts/cc_trial.py"), "/trial.py"),
               (Path("scripts/claude_result_hook.py"), "/hook.py"), (report, "/work/report.txt")]
+    if notes:
+        mounts.extend((path, target) for target, path in notes.items())
     cmd = ["docker", "run", "--rm", "--pull", "never", "--network", "none", "-i",
            "--name", name, "--read-only", "--tmpfs", "/tmp", "--workdir", "/work",
            "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop", "ALL",

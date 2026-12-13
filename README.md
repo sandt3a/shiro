@@ -2,11 +2,14 @@
 
 一个面向离线 CTF Reverse 练习的单 Agent 运行器。输入题面和已导出的文本报告。模型通过检索和按行回读收集证据，宿主控制轮数、时间和 token，并在本地校验一次答案。
 
-## 会话交接原型
+## 会话管理
 
-[会话管理与验证](docs/sessions.md) 让两个独立的 Claude Code 会话接力处理同一份只读文本。第一段定位证据并写短笔记，Shiro 标出未引用的范围。第二段重新读取原文并交卷。任务可以在两段之间暂停。以下命令使用真实 CLI、断网容器和模拟模型，不读取密钥。
+[会话管理与验证](docs/sessions.md) 支持单会话、固定交接和 `--adaptive` 三种模式。自适应模式中，模型可以主动交接，Shiro 在输入过大时阻止发送并切换会话。新会话只带未决事项、下一步和笔记索引，需要哪份旧笔记再用 Read 打开。所有阶段串行执行并共享预算。
+
+以下两条命令分别验证自适应交接和固定两段交接。使用真实 Claude Code、断网 Docker 和模拟模型，不读取密钥。
 
 ```sh
+uv run --offline --locked scripts/smoke_adaptive.py
 uv run --offline --locked scripts/smoke_sessions.py
 ```
 
