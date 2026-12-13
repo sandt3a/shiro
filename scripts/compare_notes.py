@@ -95,7 +95,7 @@ def request(msg, budget, key, deadline):
     return row, {"type": kind, "body": base64.b64encode(body).decode(), "status": 200}
 
 
-def command(mode, folder, image, name, *, report=REPORT, goal=None, notes=None):
+def command(mode, folder, image, name, *, report=REPORT, goal=None, notes=None, output=None):
     python = Path(sys.base_prefix).resolve()
     if python in (Path("/"), Path("/usr"), Path("/usr/local")):
         raise ValueError("Use a standalone uv-managed Python installation")
@@ -105,6 +105,11 @@ def command(mode, folder, image, name, *, report=REPORT, goal=None, notes=None):
               (Path("scripts/claude_result_hook.py"), "/hook.py"), (report, "/work/report.txt")]
     if notes:
         mounts.extend((path, target) for target, path in notes.items())
+    if mode == "session":
+        mounts.append((Path("scripts/cc_session.py"), "/session.py"))
+        args = ["/session.py", goal, output]
+    else:
+        args = ["/trial.py", mode, (CASE / "goal.md").read_text().strip() if goal is None else goal]
     cmd = ["docker", "run", "--rm", "--pull", "never", "--network", "none", "-i",
            "--name", name, "--read-only", "--tmpfs", "/tmp", "--workdir", "/work",
            "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop", "ALL",
@@ -112,7 +117,7 @@ def command(mode, folder, image, name, *, report=REPORT, goal=None, notes=None):
     for source, target in mounts:
         cmd.extend(["-v", f"{source.resolve(strict=True)}:{target}:ro"])
     return cmd + ["-v", f"{folder.resolve()}/files:/work/files", image, "/opt/python/bin/python3",
-                  "-I", "-B", "/trial.py", mode, (CASE / "goal.md").read_text().strip() if goal is None else goal]
+                  "-I", "-B", *args]
 
 
 def run(mode, root, budget, key, image):
