@@ -12,6 +12,31 @@ from pathlib import Path
 from threading import Thread
 
 
+def event_stream(model, index, block):
+    reason = "tool_use" if block["type"] == "tool_use" else "end_turn"
+    usage = {"input_tokens": 10, "output_tokens": 10}
+    msg = {"id": f"msg_{index}", "type": "message", "role": "assistant",
+           "model": model, "content": [], "stop_reason": None, "usage": usage}
+    events = [
+        {"type": "message_start", "message": msg},
+        {"type": "content_block_start", "index": 0, "content_block": block.copy()},
+    ]
+    if reason == "tool_use":
+        events[1]["content_block"]["input"] = {}
+        delta = {"type": "input_json_delta", "partial_json": json.dumps(block["input"])}
+    else:
+        events[1]["content_block"]["text"] = ""
+        delta = {"type": "text_delta", "text": block["text"]}
+    events += [
+        {"type": "content_block_delta", "index": 0, "delta": delta},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": reason, "stop_sequence": None}, "usage": usage},
+        {"type": "message_stop"},
+    ]
+    data = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
+    return data
+
+
 class Messages(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -41,32 +66,11 @@ class Messages(BaseHTTPRequestHandler):
             tool = state.tool
             args = {"file_path": str(state.sample)} if tool == "Read" else {"command": "cat probe.txt"}
             block = {"type": "tool_use", "id": "toolu_probe", "name": tool, "input": args}
-            reason = "tool_use"
         else:
             state.seen = messages
             block = {"type": "text", "text": "done"}
-            reason = "end_turn"
         state.calls += 1
-        usage = {"input_tokens": 10, "output_tokens": 10}
-        msg = {"id": f"msg_{state.calls}", "type": "message", "role": "assistant",
-               "model": payload["model"], "content": [], "stop_reason": None, "usage": usage}
-        events = [
-            {"type": "message_start", "message": msg},
-            {"type": "content_block_start", "index": 0, "content_block": block.copy()},
-        ]
-        if reason == "tool_use":
-            events[1]["content_block"]["input"] = {}
-            delta = {"type": "input_json_delta", "partial_json": json.dumps(args)}
-        else:
-            events[1]["content_block"]["text"] = ""
-            delta = {"type": "text_delta", "text": "done"}
-        events += [
-            {"type": "content_block_delta", "index": 0, "delta": delta},
-            {"type": "content_block_stop", "index": 0},
-            {"type": "message_delta", "delta": {"stop_reason": reason, "stop_sequence": None}, "usage": usage},
-            {"type": "message_stop"},
-        ]
-        data = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
+        data = event_stream(payload["model"], state.calls, block)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Content-Length", str(len(data)))
