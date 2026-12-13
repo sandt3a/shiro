@@ -39,6 +39,8 @@
       "direct": {
         "passed": true,
         "ms": 38658,
+        "main_inputs": [1073, 5750, 5801],
+        "aux_inputs": [],
         "reads": 1,
         "requests": 3,
         "hit": 6656,
@@ -50,6 +52,8 @@
       "note": {
         "passed": true,
         "ms": 14961,
+        "main_inputs": [1073, 1619, 6600],
+        "aux_inputs": [5208],
         "reads": 2,
         "requests": 4,
         "hit": 2944,
@@ -68,6 +72,8 @@
       "note": {
         "passed": false,
         "ms": 23018,
+        "main_inputs": [1073, 1657, 6419],
+        "aux_inputs": [5208],
         "reads": 2,
         "requests": 4,
         "hit": 7680,
@@ -79,6 +85,8 @@
       "direct": {
         "passed": true,
         "ms": 12953,
+        "main_inputs": [1073, 5759],
+        "aux_inputs": [],
         "reads": 1,
         "requests": 2,
         "hit": 1024,

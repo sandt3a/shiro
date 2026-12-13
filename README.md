@@ -4,11 +4,11 @@
 
 ## 怎么判断改动是否有效
 
-[开发基线与复核方法](benchmarks/README.md) 固定了关闭 Hook 的直接组，以及独立的 100 次请求成本回放。前者只覆盖第 1 题，后者不计解题成绩。[下一次实验的设计](docs/first-principles.md) 解释如何在正确性、时间和累计 token 之间取舍。
+[开发基线与复核方法](benchmarks/README.md) 包含第 1 题的同条件对照和第 2 题的 140 次请求回放。对 Note，先看关键证据能否恢复，再比较主会话输入峰值和最终决策时的输入长度。回放只能估算窗口变化。[下一次实验的设计](docs/first-principles.md) 说明如何验证交接质量。
 
 ```sh
 uv run --offline --locked scripts/score_baseline.py
-uv run --offline --locked scripts/replay_window.py --after 50
+uv run --offline --locked scripts/replay_window.py --full --after 50 --large-notes 1024
 ```
 
 ## FLARE-ON 2026 试跑
@@ -27,8 +27,7 @@ uv run --offline shiro run cases/flare26-01 --docker --deepseek-flash --max-yuan
 
 ## Claude Code Hook
 
-[Raw + Note 同题对照](docs/note-comparison.md) 在 FLARE-ON 2026 第 1 题上做了两对真实试跑。首次读完后的主模型输入减少约 72%，计入笔记与回读后的总 token 增加约 14%。笔记功能保持可选，使用方法见 [按任务写笔记](docs/claude-hook.md#按任务写笔记)。
-
+[Raw + Note 同题对照](docs/note-comparison.md) 在 FLARE-ON 2026 第 1 题上做了两对真实试跑。首次读完后的主模型输入减少约 72%，两次回读后主会话平均输入峰值却增加了 12.6%。笔记功能保持可选，使用方法见 [按任务写笔记](docs/claude-hook.md#按任务写笔记)。
 
 可选的 [PostToolUse Hook](docs/claude-hook.md) 保存 Read 和 Bash 的文本结果。它只在显式加载时生效。可用本机 Claude Code 和本地模拟服务验证下一轮请求的内容，测试不读取密钥。
 
