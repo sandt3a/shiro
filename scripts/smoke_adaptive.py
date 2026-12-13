@@ -38,6 +38,8 @@ def reader(payload):
     n = data["session"]
     wire = compact(payload)
     assert policy.input_size(payload) < HARD
+    assert policy.ADAPTIVE_OUTPUT in compact(payload["system"])
+    assert policy.DIRECT_OUTPUT not in compact(payload["system"])
     assert len(data["index"]) == n - 1 and data["remaining_sessions"] == 5 - n
     assert (policy.WARNING in wire) == (n == 2 and step == 1)
     assert "NeverForwardThis" not in wire
@@ -149,6 +151,14 @@ def boundaries():
     rejected(lambda: policy.decision('{"action":"answer","answer":" " }'), "Invalid")
     rejected(lambda: handoff(compact({"topic": "é" * 41}), 1, indexed=True), "topic")
     assert policy.decision('{"action":"stop","reason":"done"}') == ("stop", "done")
+    assert policy.decision("item-A") == ("answer", "item-A")
+    assert policy.decision("UNKNOWN") == ("stop", "UNKNOWN")
+    try:
+        policy.decision('{"action":"handoff"')
+    except json.JSONDecodeError:
+        pass
+    else:
+        raise AssertionError("Malformed JSON accepted as an answer")
     args = {"file_path": "/work/notes/N001.json"}
     blocks = [{"type": "tool_use", "id": "t", "name": "Read", "input": args},
               {"type": "tool_result", "tool_use_id": "t", "content": "1\tdata"}]

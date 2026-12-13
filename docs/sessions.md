@@ -26,7 +26,7 @@ uv run --offline --locked scripts/smoke_sessions.py
 
 ### 笔记与证据
 
-模型用 `answer` 交卷、`stop` 主动停止，或用 `handoff` 提交下面这样的工作记录。
+模型用 `answer` 交卷、`stop` 主动停止，或用 `handoff` 提交下面这样的工作记录。自适应模式会把 Claude Code 直接读取模式的纯文本输出要求替换为 JSON 动作要求。题目要求的答案格式只约束 `answer` 字段。为兼容仍然直接交卷的模型，单个无空白、无 JSON 或 Markdown 起始标记的文本也会原样送验。`UNKNOWN` 表示主动停止。宿主不会从解释中搜索答案。
 
 ```json
 {"action":"handoff","note":{"topic":"Manifest index","observed":"The header points to a row in the second list.","evidence":[[1,1]],"open":"Does the corresponding entry exist?","next":"Check the indexed row."}}
@@ -67,7 +67,7 @@ uv run --offline --locked scripts/smoke_sessions.py
 
 ## 使用真实模型
 
-**以下命令会计费**。宿主向 DeepSeek 发送题面、选中的原文和笔记。uv 的 `--offline` 仅控制依赖解析。脚本要求显式指定 `--deepseek-flash`，读取项目根目录的 `.apikey`。本次只用模拟接口验证了流程。准备好[本地第 1 题](flare26.md)后，以下命令运行一次自适应任务。省略 `--adaptive` 及其三个配置项会恢复默认的固定两段模式。
+**以下命令会计费**。宿主向 DeepSeek 发送题面、选中的原文和笔记。uv 的 `--offline` 仅控制依赖解析。脚本要求显式指定 `--deepseek-flash`，读取项目根目录的 `.apikey`。[FLARE-ON 2026 前三题实测](flare26-adaptive.md)记录了真实模型的终态和逐请求用量。准备好[本地第 1 题](flare26.md)后，以下命令运行一次自适应任务。省略 `--adaptive` 及其三个配置项会恢复默认的固定两段模式。
 
 ```sh
 uv run --offline --locked scripts/manage_sessions.py cases/flare26-01 --deepseek-flash \

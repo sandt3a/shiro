@@ -24,6 +24,8 @@ uv run --offline --locked scripts/replay_window.py --full --after 50 --large-not
 
 ## FLARE-ON 2026 试跑
 
+[前三题的自适应会话实测](docs/flare26-adaptive.md)使用 DeepSeek Flash high 和断网的 Claude Code。第 1 题修复输出协议后通过。第 2、3 题耗尽 12 次请求。第 3 题强制交接后，输入从 50,795 降到 1,445 token，随后请求的行中约 91% 在上一段已经送达。
+
 [单题准备步骤与实测记录](docs/flare26.md) 使用本地第 1 题的 HTML 文本。宿主只向模型 API 发送题面与选中的文本，工具容器断网且只读。模型不具备搜索互联网、访问 URL 或执行任意命令的动作。
 
 准备好题目目录、本机 Python 镜像和项目根目录下的 `.apikey` 后运行以下命令。

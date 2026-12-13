@@ -10,6 +10,10 @@ HARD_BYTES = 128 * 1024
 MAX_SESSIONS = 4
 WARNING = ("Shiro soft context limit reached. Finish if ready, otherwise hand off now. "
            "Avoid large reads. The next request may be blocked.")
+DIRECT_OUTPUT = "Return only the exact answer or UNKNOWN."
+ADAPTIVE_OUTPUT = ("Return only one JSON action as defined in the session instructions. "
+                   "The original goal's answer format applies only to the answer field. "
+                   "Use handoff to transfer unfinished work, stop if unable to proceed.")
 GUIDE = """Work on the supplied offline text goal. Read /work/report.txt in small line ranges.
 The exact answer for this session is one JSON object without Markdown. Choose:
 {"action":"answer","answer":"exact final text"}
@@ -48,6 +52,14 @@ def input_size(payload):
 
 
 def admit(payload, policy, session, calls):
+    # Keep the frozen direct-reader CLI unchanged, including its other instructions.
+    system = payload.get("system")
+    if isinstance(system, str):
+        payload["system"] = system.replace(DIRECT_OUTPUT, ADAPTIVE_OUTPUT)
+    elif isinstance(system, list):
+        for block in system:
+            if block.get("type") == "text" and DIRECT_OUTPUT in block["text"]:
+                block["text"] = block["text"].replace(DIRECT_OUTPUT, ADAPTIVE_OUTPUT)
     size = input_size(payload)
     if policy["soft"] <= size < policy["hard"]:
         system = payload.get("system", [])
@@ -90,6 +102,8 @@ def prompt(task, state):
 def decision(raw):
     if raw == "UNKNOWN":
         return "stop", raw
+    if raw and raw[0] not in '{["`' and not any(c.isspace() for c in raw):
+        return "answer", raw
     result = json.loads(raw)
     if isinstance(result, dict):
         action = result.get("action")
