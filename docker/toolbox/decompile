@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (( $# < 1 || $# > 2 )) || [[ ! -f $1 ]]; then
+    echo "Usage: decompile FILE [FUNCTION]" >&2
+    exit 2
+fi
+input=$(realpath -- "$1")
+shift
+job=$(mktemp -d)
+trap 'rm -rf -- "$job"' EXIT
+export JAVA_TOOL_OPTIONS="-Duser.home=$HOME -Djava.awt.headless=true"
+if ! analyzeHeadless "$job" project -import "$input" -readOnly -deleteProject \
+        -max-cpu 2 -scriptPath /opt/shiro -postScript ShiroDecompile.java "$job/out.c" "$@" \
+        >"$job/log" 2>&1 || [[ ! -s "$job/out.c" ]]; then
+    tail -n 40 "$job/log" >&2
+    exit 1
+fi
+cat "$job/out.c"

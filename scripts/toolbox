@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+context=$(cd -- "$(dirname -- "$0")/../docker/toolbox" && pwd)
+image=${SHIRO_TOOLBOX_IMAGE:-shiro-toolbox:12.2}
+
+usage() {
+    echo "Usage: scripts/toolbox build | test | run [--input FILE] [COMMAND ...]"
+}
+
+build() {
+    local cache=${XDG_CACHE_HOME:-$HOME/.cache}/shiro/toolbox
+    local digest archive
+    read -r digest archive < "$context/SHA256SUMS"
+    mkdir -p "$cache"
+    (
+        cd "$cache"
+        if [[ ! -f $archive ]]; then
+            curl --fail --location --retry 3 --connect-timeout 20 --continue-at - \
+                --output "$archive.part" \
+                "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/$archive"
+            echo "$digest  $archive.part" | sha256sum -c -
+            mv -- "$archive.part" "$archive"
+        fi
+    )
+    docker build --platform linux/amd64 --build-context "assets=$cache" \
+        --build-arg "APT_MIRROR=${SHIRO_APT_MIRROR:-}" --tag "$image" "$context"
+}
+
+run() {
+    local uid gid source
+    local -a flags=()
+    uid=$(id -u)
+    gid=$(id -g)
+    if ((uid == 0)); then uid=1000; gid=1000; fi
+    if [[ ${1:-} == --input ]]; then
+        if [[ ! -f ${2:-} ]]; then
+            echo "Expected a single regular input file." >&2
+            exit 2
+        fi
+        source=$(realpath -- "$2")
+        flags+=(--mount "type=bind,source=$source,target=/input/sample,readonly")
+        shift 2
+    fi
+    if [[ -t 0 && -t 1 ]]; then flags+=(-t); fi
+    exec docker run --rm --init -i --pull never --network none --read-only \
+        --user "$uid:$gid" --cap-drop ALL --security-opt no-new-privileges \
+        --memory 4g --pids-limit 256 --cpus 2 --ulimit core=0 \
+        --tmpfs "/work:rw,nosuid,nodev,exec,size=1g,mode=0700,uid=$uid,gid=$gid" \
+        --tmpfs /tmp:rw,nosuid,nodev,size=1g,mode=1777 \
+        "${flags[@]}" "$image" "$@"
+}
+
+case ${1:-} in
+    build) build ;;
+    test) run --input "$context/SHA256SUMS" bash -s < "$context/smoke.sh" ;;
+    run) shift; run "$@" ;;
+    -h|--help) usage ;;
+    *) usage >&2; exit 2 ;;
+esac

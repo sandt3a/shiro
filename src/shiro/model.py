@@ -24,6 +24,8 @@ class ModelError(ValueError):
 
 
 class Model:
+    instructions = INSTRUCTIONS
+
     def __init__(self, flash=False):
         self.flash = flash
         self.reasoning_effort = "high" if flash else None
@@ -49,10 +51,9 @@ class Model:
         self.host, self.port = url.hostname, url.port
         self.path = url.path.rstrip("/") + "/chat/completions"
 
-    @staticmethod
-    def _messages(context):
+    def _messages(self, context):
         return [
-            {"role": "system", "content": INSTRUCTIONS},
+            {"role": "system", "content": self.instructions},
             {"role": "user", "content": json.dumps(context, ensure_ascii=False, separators=(",", ":"))},
         ]
 

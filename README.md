@@ -2,6 +2,18 @@
 
 一个面向离线 CTF Reverse 练习的单 Agent 运行器。输入题面和已导出的文本报告。模型通过检索和按行回读收集证据，宿主控制轮数、时间和 token，并在本地校验一次答案。
 
+## 离线工具箱
+
+[Docker 工具箱](docker/toolbox/README.md) 提供 Ghidra 12.2 无头反编译、GDB、编译器、跟踪工具和 Python 3。首次构建需要联网。进入容器后直接用 `python3`，运行时默认断网。
+
+```sh
+scripts/toolbox build
+scripts/toolbox test
+scripts/toolbox run
+```
+
+工具箱供手动准备报告。现有 Agent 的只读工具权限保持不变。
+
 ## 会话管理
 
 [现有会话管理器](docs/sessions.md) 使用 Claude Code，支持单会话、固定交接和 `--adaptive` 三种模式。默认不限制请求次数，所有阶段串行执行并共享时间与费用预算。

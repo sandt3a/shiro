@@ -20,7 +20,7 @@ def compact(data) -> str:
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
 
-def parse_decision(raw: str) -> tuple[dict, dict]:
+def parse_decision(raw: str, *, calculator=False) -> tuple[dict, dict]:
     decision = json.loads(raw)
     if not isinstance(decision, dict) or decision.keys() != {"notes", "action"}:
         raise ValueError("Expected notes and action")
@@ -40,6 +40,8 @@ def parse_decision(raw: str) -> tuple[dict, dict]:
         "stop": {"reason": str},
         "submit": {"answer": str},
     }.get(action["op"])
+    if calculator and action["op"] == "calc":
+        fields = {"sheet": str}
     if not fields or action.keys() - fields.keys() - {"op"}:
         raise ValueError("Invalid action")
     for name, kind in fields.items():
@@ -50,8 +52,9 @@ def parse_decision(raw: str) -> tuple[dict, dict]:
 
 
 class Run:
-    def __init__(self, args: argparse.Namespace):
+    def __init__(self, args: argparse.Namespace, *, calculator=None):
         self.args = args
+        self.calculator = calculator
         self.started = monotonic()
         self.deadline = self.started + args.timeout
         self.path = Path("runs") / uuid4().hex
@@ -90,6 +93,8 @@ class Run:
         else:
             result = reports["r1"].preview()
         model = Model(flash=self.args.deepseek_flash)
+        if self.calculator is not None:
+            model.instructions += "\n" + self.calculator.instructions
         self.log("start", reports=catalog, result=result, model=model.name,
                  image=self.args.image if worker else None,
                  reasoning_effort=model.reasoning_effort, output_limit=model.output_limit,
@@ -125,7 +130,7 @@ class Run:
             self.unknown = False
             cost = self.budget.charge(model.usage, tokens) if self.budget else {}
             try:
-                notes, action = parse_decision(raw)
+                notes, action = parse_decision(raw, calculator=self.calculator is not None)
             except ValueError:
                 self.log("invalid_decision", tokens=tokens, raw=ascii(raw), **cost)
                 raise
@@ -139,6 +144,10 @@ class Run:
                 return ("solved", "match") if correct else ("wrong_answer", "mismatch")
             if op == "stop":
                 return "stopped", action["reason"]
+            if op == "calc":
+                result = self.calculator(action["sheet"], self.deadline)
+                self.log("result", result=result)
+                continue
             if action["id"] not in report_ids:
                 raise ValueError("Unknown report ID")
             if worker:
